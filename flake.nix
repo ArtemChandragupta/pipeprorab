@@ -21,8 +21,8 @@
             })
 
             # Windows libs
-            pkgsCross.mingwW64.stdenv.cc
-            pkgsCross.mingwW64.windows.pthreads
+            pkgsCross.mingw-msvcrt-x86_64.stdenv.cc
+            pkgsCross.mingw-msvcrt-x86_64.windows.pthreads
 
             # linux libs
             pkg-config
