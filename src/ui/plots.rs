@@ -1,4 +1,5 @@
 use crate::model::{CalculationResult, G_GRAV, PipeNode, PipeNodeKind, RHO};
+use crate::ui::theme::Palette;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use egui_snarl::Snarl;
 
@@ -15,6 +16,7 @@ fn interpolate_quadratic(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], q: f64) -> f6
 }
 
 pub fn draw_hq_plot(ui: &mut egui::Ui, res: &CalculationResult, snarl: &Snarl<PipeNode>) {
+    let palette = Palette::for_theme(ui.visuals().dark_mode);
     ui.heading("Характеристики системы (Q-H)");
 
     let plot = Plot::new("hq_plot")
@@ -42,7 +44,7 @@ pub fn draw_hq_plot(ui: &mut egui::Ui, res: &CalculationResult, snarl: &Snarl<Pi
         }
 
         plot_ui.line(
-            Line::new("Кривая сети", PlotPoints::from(net_points)).color(egui::Color32::BLUE),
+            Line::new("Кривая сети", PlotPoints::from(net_points)).color(palette.network),
         );
 
         // 2. Построение характеристики источника
@@ -71,19 +73,19 @@ pub fn draw_hq_plot(ui: &mut egui::Ui, res: &CalculationResult, snarl: &Snarl<Pi
                         // Линия характеристики насоса
                         plot_ui.line(
                             Line::new("Кривая насоса", PlotPoints::from(dense_pump_pts))
-                                .color(egui::Color32::RED),
+                                .color(palette.pump),
                         );
 
                         // Опорные точки насоса
                         plot_ui.points(
                             Points::new("Точки насоса", PlotPoints::from(pts))
                                 .radius(3.5)
-                                .color(egui::Color32::RED),
+                                .color(palette.pump),
                         );
                     } else {
                         plot_ui.line(
                             Line::new("Насос (ломаная)", PlotPoints::from(pts))
-                                .color(egui::Color32::RED),
+                                .color(palette.pump),
                         );
                     }
                 }
@@ -91,7 +93,7 @@ pub fn draw_hq_plot(ui: &mut egui::Ui, res: &CalculationResult, snarl: &Snarl<Pi
                     let h = dp / (RHO * G_GRAV);
                     plot_ui.line(
                         Line::new("Источник ΔP", PlotPoints::from(vec![[0.0, h], [q_max, h]]))
-                            .color(egui::Color32::from_rgb(255, 140, 0)),
+                            .color(palette.source),
                     );
                 }
                 _ => {}
@@ -102,7 +104,7 @@ pub fn draw_hq_plot(ui: &mut egui::Ui, res: &CalculationResult, snarl: &Snarl<Pi
         plot_ui.points(
             Points::new("Рабочая точка", PlotPoints::from(vec![[op_q, op_h]]))
                 .radius(5.0)
-                .color(egui::Color32::GREEN),
+                .color(palette.operating_point),
         );
     });
 }

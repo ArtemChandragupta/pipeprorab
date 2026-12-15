@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::export::export_to_excel;
 use crate::model::{CalculationResult, PipeNode, calculate_pipeline, flatten_pipeline};
-use crate::ui::{docs::*, graph::*, plots::*, table::*};
+use crate::ui::{docs::*, graph::*, plots::*, table::*, theme};
 
 // Состояние приложения - граф, имя файла и результат(ошибка)
 #[derive(Default)]
@@ -23,6 +23,7 @@ pub struct HydroApp {
     doc_widget: DocWidget,
     show_overwrite_dialog: bool,
     load_error_message: Option<String>,
+    dark_mode: bool,
 }
 
 impl Default for HydroApp {
@@ -35,6 +36,7 @@ impl Default for HydroApp {
             doc_widget: DocWidget::default(),
             show_overwrite_dialog: false,
             load_error_message: None,
+            dark_mode: false,
         }
     }
 }
@@ -147,7 +149,7 @@ impl eframe::App for HydroApp {
                         }
                     });
 
-                    ui.separator();
+                    ui.add_space(8.0);
 
                     if ui.button("▶ Рассчитать").clicked() {
                         match calculate_pipeline(&self.snarl) {
@@ -163,11 +165,8 @@ impl eframe::App for HydroApp {
                     }
 
                     if ui.button("Сменить тему").clicked() {
-                        if ui.visuals().dark_mode {
-                            ui.ctx().set_visuals(egui::Visuals::light());
-                        } else {
-                            ui.ctx().set_visuals(egui::Visuals::dark());
-                        }
+                        self.dark_mode = !self.dark_mode;
+                        theme::apply(ui.ctx(), self.dark_mode);
                     }
                 });
             });
@@ -185,12 +184,12 @@ impl eframe::App for HydroApp {
                             }
                         });
                     });
-                    ui.separator();
+                    ui.add_space(4.0);
 
                     match &self.calc_state {
                         CalculationState::Idle => {}
                         CalculationState::Error(err_msg) => {
-                            ui.colored_label(egui::Color32::RED, err_msg);
+                            ui.colored_label(ui.visuals().error_fg_color, err_msg);
                         }
                         CalculationState::Success(res) => {
                             ui.horizontal(|ui| {
@@ -198,18 +197,18 @@ impl eframe::App for HydroApp {
                                     "Общее сопротивление: {:.4e} Па·с²/м⁶",
                                     res.k_total
                                 ));
-                                ui.separator();
+                                ui.add_space(12.0);
                                 ui.label(format!("Статический напор: {:.2} м", res.h_static));
-                                ui.separator();
+                                ui.add_space(12.0);
                                 ui.label(format!(
                                     "Рабочая точка: Q: {:.4} м³/с, H: {:.2} м",
                                     res.q_op, res.h_op
                                 ));
-                                ui.separator();
+                                ui.add_space(12.0);
                                 ui.label(format!("Входное давление: {:.1} кПа", res.p_in / 1000.0));
                             });
 
-                            ui.separator();
+                            ui.add_space(4.0);
 
                             ui.columns(2, |columns| {
                                 columns[0].vertical(|ui| {

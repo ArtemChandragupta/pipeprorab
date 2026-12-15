@@ -1,5 +1,5 @@
 use crate::model::{PartType, PipeNode, PipeNodeKind};
-use crate::ui::{docs::*, units::*};
+use crate::ui::{docs::*, theme::Palette, units::*};
 use eframe::egui::{self, Ui};
 use egui_snarl::{
     InPin, NodeId, OutPin, Snarl,
@@ -7,27 +7,88 @@ use egui_snarl::{
 };
 use std::collections::HashMap;
 
-// Поле ввода
-fn ui_unit_input(
+// Ширины колонок внутри блока, чтобы поля были выровнены по вертикали.
+const SHORT_LABEL_WIDTH: f32 = 50.0;
+const VALUE_WIDTH: f32 = 70.0;
+const UNIT_WIDTH: f32 = 60.0;
+
+fn labels_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font_id.clone(), color)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        + 6.0
+}
+
+fn form_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            // Фиксируем ширину ячейки, иначе она сжимается по содержимому
+            // и следующие элементы строки начинаются в разных местах.
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui);
+        },
+    );
+}
+
+fn unit_selector(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    units: &[(f64, &str)],
+    selected_idx: usize,
+    new_idx: &mut usize,
+) {
+    form_cell(ui, UNIT_WIDTH, |ui| {
+        if units.len() > 1 {
+            egui::ComboBox::from_id_salt(id.with("combo"))
+                .selected_text(units[selected_idx].1)
+                .width(UNIT_WIDTH)
+                .show_ui(ui, |ui| {
+                    for (i, &(_, name)) in units.iter().enumerate() {
+                        ui.selectable_value(new_idx, i, name);
+                    }
+                });
+        } else if !units[selected_idx].1.is_empty() {
+            ui.label(units[selected_idx].1);
+        }
+    });
+}
+
+fn ui_unit_input_with_width(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     val_si: &mut f64,
     units: &[(f64, &str)],
     default_idx: usize,
+    label_width: f32,
 ) {
     let id = ui.make_persistent_id(id_salt);
     let selected_idx = ui.data_mut(|d| d.get_temp::<usize>(id).unwrap_or(default_idx));
     let mut new_idx = selected_idx;
 
-    let (factor, unit_name) = units[new_idx];
+    let (factor, _) = units[new_idx];
 
     ui.horizontal(|ui| {
-        ui.label(label);
+        form_cell(ui, label_width, |ui| {
+            ui.label(label);
+        });
 
         let mut display_val = *val_si / factor;
+        let height = ui.spacing().interact_size.y;
         if ui
-            .add(
+            .add_sized(
+                [VALUE_WIDTH, height],
                 egui::DragValue::new(&mut display_val)
                     .speed(0.01)
                     .max_decimals(4),
@@ -37,18 +98,7 @@ fn ui_unit_input(
             *val_si = display_val * factor; // Возвращаем в СИ
         }
 
-        if units.len() > 1 {
-            egui::ComboBox::from_id_salt(id.with("combo"))
-                .selected_text(unit_name)
-                .width(0.0)
-                .show_ui(ui, |ui| {
-                    for (i, &(_, name)) in units.iter().enumerate() {
-                        ui.selectable_value(&mut new_idx, i, name);
-                    }
-                });
-        } else if !unit_name.is_empty() {
-            ui.label(unit_name);
-        }
+        unit_selector(ui, id, units, selected_idx, &mut new_idx);
     });
 
     if new_idx != selected_idx {
@@ -70,25 +120,16 @@ fn ui_unit_output(
     let selected_idx = ui.data_mut(|d| d.get_temp::<usize>(id).unwrap_or(default_idx));
     let mut new_idx = selected_idx;
 
-    let (factor, unit_name) = units[new_idx];
+    let (factor, _) = units[new_idx];
 
     ui.horizontal(|ui| {
-        ui.label(label);
-        let text = format!("{:.*}", decimals, val_si / factor);
-        ui.label(text);
-
-        if units.len() > 1 {
-            egui::ComboBox::from_id_salt(id.with("combo"))
-                .selected_text(unit_name)
-                .width(0.0)
-                .show_ui(ui, |ui| {
-                    for (i, &(_, name)) in units.iter().enumerate() {
-                        ui.selectable_value(&mut new_idx, i, name);
-                    }
-                });
-        } else if !unit_name.is_empty() {
-            ui.label(unit_name);
-        }
+        form_cell(ui, SHORT_LABEL_WIDTH, |ui| {
+            ui.label(label);
+        });
+        form_cell(ui, VALUE_WIDTH, |ui| {
+            ui.label(format!("{:.*}", decimals, val_si / factor));
+        });
+        unit_selector(ui, id, units, selected_idx, &mut new_idx);
     });
 
     if new_idx != selected_idx {
@@ -129,72 +170,84 @@ impl SnarlViewer<PipeNode> for PipeViewer {
         ui: &mut Ui,
         snarl: &mut Snarl<PipeNode>,
     ) {
-        ui.set_max_width(180.0);
+        use PartType::*;
+        use PipeNodeKind::*;
+
+        let field_labels: &[&str] = match &snarl[node].kind {
+            Type(Pipe { .. }) => &["Длина:", "Диаметр:", "Шероховатость:"],
+            Type(Fitting { .. }) => &["Диаметр:", "Сопротивление:"],
+            Type(ValveKv { .. }) => &["Kv/Cv:"],
+            Type(Orifice { .. }) => &["Диаметр наружный:", "Диаметр внутренний:"],
+            Type(Elbow { .. }) => &[
+                "Диаметр:",
+                "Угол (градус):",
+                "Радиус поворота / диаметр:",
+            ],
+            Type(SuddenExpansion { .. }) | Type(SmoothExpansion { .. }) => {
+                &["Диаметр начальный:", "Диаметр конечный:", "Угол (градус):"]
+            }
+            Type(HeightDrop { .. }) => &["Δh:"],
+            Type(PressureDrop { .. }) => &["ΔP:"],
+            PipeNodeKind::PressureDifference { .. } => &["ΔP:"],
+            PipeNodeKind::Pump { .. } => &["Q 1:", "H 1:"],
+        };
+        let label_width = labels_width(ui, field_labels);
+
+        ui.set_max_width(340.0);
 
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label("Имя:");
-                ui.text_edit_singleline(&mut snarl[node].name);
+                form_cell(ui, label_width, |ui| {
+                    ui.label("Имя:");
+                });
+                let height = ui.spacing().interact_size.y;
+                ui.add_sized(
+                    [VALUE_WIDTH + UNIT_WIDTH + ui.spacing().item_spacing.x, height],
+                    egui::TextEdit::singleline(&mut snarl[node].name),
+                );
             });
-            ui.separator();
-
-            use PartType::*;
-            use PipeNodeKind::*;
+            ui.add_space(6.0);
 
             match &mut snarl[node].kind {
                 Type(Pipe { l, d, r }) => {
-                    ui_unit_input(ui, (node, "l"), "Длина:", l, UNITS_LENGTH, 0);
-                    ui_unit_input(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "r"), "Шероховатость:", r, UNITS_LENGTH, 2);
+                    ui_unit_input_with_width(ui, (node, "l"), "Длина:", l, UNITS_LENGTH, 0, label_width);
+                    ui_unit_input_with_width(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "r"), "Шероховатость:", r, UNITS_LENGTH, 2, label_width);
                 }
                 Type(Fitting { d, z }) => {
-                    ui_unit_input(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "z"), "Сопротивление:", z, UNITS_NONE, 0);
+                    ui_unit_input_with_width(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "z"), "Сопротивление:", z, UNITS_NONE, 0, label_width);
                 }
                 Type(ValveKv { kv }) => {
-                    ui_unit_input(ui, (node, "kv"), "Kv/Cv:", kv, UNITS_KV, 0);
+                    ui_unit_input_with_width(ui, (node, "kv"), "Kv/Cv:", kv, UNITS_KV, 0, label_width);
                 }
                 Type(Orifice { d1, d0 }) => {
-                    ui_unit_input(ui, (node, "d1"), "Диаметр наружный:", d1, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "d0"), "Диаметр внутренний:", d0, UNITS_LENGTH, 2);
+                    ui_unit_input_with_width(ui, (node, "d1"), "Диаметр наружный:", d1, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "d0"), "Диаметр внутренний:", d0, UNITS_LENGTH, 2, label_width);
                 }
                 Type(Elbow { d, angle, r_d }) => {
-                    ui_unit_input(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "angle"), "Угол (градус):", angle, UNITS_NONE, 0);
-                    ui_unit_input(
-                        ui,
-                        (node, "r_d"),
-                        "Радиус поворота / диаметр:",
-                        r_d,
-                        UNITS_NONE,
-                        0,
-                    );
+                    ui_unit_input_with_width(ui, (node, "d"), "Диаметр:", d, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "angle"), "Угол (градус):", angle, UNITS_NONE, 0, label_width);
+                    ui_unit_input_with_width(ui, (node, "r_d"), "Радиус поворота / диаметр:", r_d, UNITS_NONE, 0, label_width);
                 }
                 Type(SuddenExpansion { d1, d2 }) => {
-                    ui_unit_input(ui, (node, "d1"), "Диаметр начальный:", d1, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "d2"), "Диаметр конечный:", d2, UNITS_LENGTH, 2);
+                    ui_unit_input_with_width(ui, (node, "d1"), "Диаметр начальный:", d1, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "d2"), "Диаметр конечный:", d2, UNITS_LENGTH, 2, label_width);
                 }
                 Type(SmoothExpansion { d1, d2, angle }) => {
-                    ui_unit_input(ui, (node, "d1"), "Диаметр начальный:", d1, UNITS_LENGTH, 2);
-                    ui_unit_input(ui, (node, "d2"), "Диаметр конечный:", d2, UNITS_LENGTH, 2);
-                    ui_unit_input(
-                        ui,
-                        (node, "angle"),
-                        "Угол (градус):",
-                        angle,
-                        UNITS_LENGTH,
-                        0,
-                    );
+                    ui_unit_input_with_width(ui, (node, "d1"), "Диаметр начальный:", d1, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "d2"), "Диаметр конечный:", d2, UNITS_LENGTH, 2, label_width);
+                    ui_unit_input_with_width(ui, (node, "angle"), "Угол (градус):", angle, UNITS_LENGTH, 0, label_width);
                 }
                 Type(HeightDrop { dh }) => {
-                    ui_unit_input(ui, (node, "dh"), "Δh:", dh, UNITS_LENGTH, 0);
+                    ui_unit_input_with_width(ui, (node, "dh"), "Δh:", dh, UNITS_LENGTH, 0, label_width);
                 }
                 Type(PressureDrop { dp }) => {
-                    ui_unit_input(ui, (node, "dp"), "ΔP:", dp, UNITS_PRESSURE, 1);
+                    ui_unit_input_with_width(ui, (node, "dp"), "ΔP:", dp, UNITS_PRESSURE, 1, label_width);
                 }
                 PipeNodeKind::PressureDifference { dp } => {
                     ui.label("Граничное условие:");
-                    ui_unit_input(ui, (node, "dp"), "ΔP:", dp, UNITS_PRESSURE, 1);
+                    ui_unit_input_with_width(ui, (node, "dp"), "ΔP:", dp, UNITS_PRESSURE, 1, label_width);
                     ui.label(format!(
                         "Напор источника: {:.2} м",
                         *dp / (crate::model::RHO * crate::model::G_GRAV)
@@ -204,21 +257,23 @@ impl SnarlViewer<PipeNode> for PipeViewer {
                     ui.label("Рабочие точки:");
                     for (i, (q, h)) in points.iter_mut().enumerate() {
                         ui.group(|ui| {
-                            ui_unit_input(
+                            ui_unit_input_with_width(
                                 ui,
                                 (node, "q", i),
                                 format!("Q {}:", i + 1).as_str(),
                                 q,
                                 UNITS_FLOW,
                                 0,
+                                label_width,
                             );
-                            ui_unit_input(
+                            ui_unit_input_with_width(
                                 ui,
                                 (node, "h", i),
                                 format!("H {}:", i + 1).as_str(),
                                 h,
                                 UNITS_LENGTH,
                                 0,
+                                label_width,
                             );
                         });
                     }
@@ -226,29 +281,13 @@ impl SnarlViewer<PipeNode> for PipeViewer {
             }
 
             if let Some(res) = self.results.get(&snarl[node].name) {
-                ui.separator();
+                ui.add_space(6.0);
                 ui.group(|ui| {
                     ui.label(egui::RichText::new("Результаты расчёта").strong());
 
                     ui_unit_output(ui, (node, "res_q"), "Q:", res.q, UNITS_FLOW, 0, 4);
-                    ui_unit_output(
-                        ui,
-                        (node, "res_pin"),
-                        "P вх:",
-                        res.p_in,
-                        UNITS_PRESSURE,
-                        1,
-                        1,
-                    );
-                    ui_unit_output(
-                        ui,
-                        (node, "res_pout"),
-                        "P вых:",
-                        res.p_out,
-                        UNITS_PRESSURE,
-                        1,
-                        1,
-                    );
+                    ui_unit_output(ui, (node, "res_pin"), "P вх:", res.p_in, UNITS_PRESSURE, 1, 1);
+                    ui_unit_output(ui, (node, "res_pout"), "P вых:", res.p_out, UNITS_PRESSURE, 1, 1);
                 });
             }
         });
@@ -265,10 +304,13 @@ impl SnarlViewer<PipeNode> for PipeViewer {
     fn show_input(
         &mut self,
         _pin: &InPin,
-        _ui: &mut egui::Ui,
+        ui: &mut egui::Ui,
         _snarl: &mut Snarl<PipeNode>,
     ) -> PinInfo {
-        PinInfo::square().with_fill(egui::Color32::RED)
+        let palette = Palette::for_theme(ui.visuals().dark_mode);
+        PinInfo::square()
+            .with_fill(palette.pin_input)
+            .with_stroke(egui::Stroke::NONE)
     }
 
     // 1 выходной пин для каждого блока
@@ -279,10 +321,13 @@ impl SnarlViewer<PipeNode> for PipeViewer {
     fn show_output(
         &mut self,
         _pin: &OutPin,
-        _ui: &mut egui::Ui,
+        ui: &mut egui::Ui,
         _snarl: &mut Snarl<PipeNode>,
     ) -> PinInfo {
-        PinInfo::triangle().with_fill(egui::Color32::GREEN)
+        let palette = Palette::for_theme(ui.visuals().dark_mode);
+        PinInfo::triangle()
+            .with_fill(palette.pin_output)
+            .with_stroke(egui::Stroke::NONE)
     }
 
     // Действия на элементе - убрать и копировать
